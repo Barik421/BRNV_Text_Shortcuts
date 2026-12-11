@@ -78,6 +78,14 @@
           </label>
         </div>
 
+        <form id="driveProbeForm" class="setting-row">
+          <div>
+            <label for="driveFileId" data-i18n="driveFileLabel"></label>
+            <input id="driveFileId" required pattern="[A-Za-z0-9_\-]{1,200}" maxlength="200" autocomplete="off">
+            <p id="driveResult" role="status"></p>
+          </div>
+          <button type="submit" class="secondary-button" data-i18n="driveCheck"></button>
+        </form>
         <div class="actions-grid">
           <button id="exportButton" class="primary-button" type="button"></button>
           <button id="importButton" class="secondary-button" type="button"></button>

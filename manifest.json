@@ -2,9 +2,14 @@
   "manifest_version": 3,
   "name": "BRNV Text Shortcuts",
   "description": "A clean, folder-based text shortcut and text expander extension for Chrome.",
-  "version": "1.0.0",
+  "version": "1.0.1",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsmorlNhzU0yoK6EcXTE5AD0Nj1NOyzIEWqbKH+sGI4vREU/8G5ojM6eO1cVDVtNyNFko99js+5bxVE8WQcu71ZV38p10aVx/DeoVkyfb02n5ce76GBqNpLHSRJV0+wqdbcJxR6RGxKyByLh34GvnZDyeP1jCYd2k0o/ibg/cpFLVY4PS2JvCBeadDsUaFZ4Fw7L1COz9q6MWa0a50RevnHoTE4IJBtDURID9zwzIDXpSgkLSgCyMDlsVDk3tRShEb3sQfOc7VBK7qKI+I+VEtjPVXPzTfnkhd8xtcKQtstMrSJqJ38XOeg3EwPOgISNPy7uFfl5pvkaa5f32SiAeuQIDAQAB",
+  "oauth2": {
+    "client_id": "438456051592-dmvm744jkdq1ivilq9pae7ou5ocp3ijr.apps.googleusercontent.com",
+    "scopes": ["https://www.googleapis.com/auth/drive.file"]
+  },
   "permissions": [
-    "storage"
+    "storage", "identity"
   ],
   "host_permissions": [
     "<all_urls>"

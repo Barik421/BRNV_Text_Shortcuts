@@ -1,6 +1,12 @@
 const BRNVI18n = (() => {
   const messages = {
     en: {
+      driveFileLabel: "Windows test file ID in Google Drive",
+      driveCheck: "Check Drive access",
+      driveVerified: "The Windows test file was read and its content matched.",
+      driveDenied: "Google sign-in did not finish. Check the Chrome profile and try again.",
+      driveUnavailable: "Could not read the file. Check the account, file ID and access.",
+      driveMismatch: "The file does not match the Windows test file.",
       addFolder: "Add Folder",
       addFolderTitle: "Create a folder",
       addFolderPrompt: "Enter a folder name.",
@@ -106,6 +112,12 @@ const BRNVI18n = (() => {
       year: "Year"
     },
     uk: {
+      driveFileLabel: "ID тестового файла Windows у Google Drive",
+      driveCheck: "Перевірити доступ до Drive",
+      driveVerified: "Файл Windows прочитано. Тестовий текст збігається.",
+      driveDenied: "Вхід Google не завершено. Перевір профіль Chrome та повтори спробу.",
+      driveUnavailable: "Не вдалося прочитати файл. Перевір акаунт, ID файла та доступ.",
+      driveMismatch: "Вміст не збігається з тестовим файлом Windows.",
       addFolder: "Додати папку",
       addFolderTitle: "Створити папку",
       addFolderPrompt: "Введіть назву папки.",

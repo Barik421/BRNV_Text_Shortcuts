@@ -3,6 +3,50 @@ const settingsState = {
   language: "en"
 };
 
+document.getElementById("driveProbeForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = event.currentTarget.querySelector("button");
+  if (window.top !== window || button.disabled) return;
+  const id = document.getElementById("driveFileId").value.trim();
+  if (!/^[\w-]{1,200}$/.test(id)) return;
+  const result = document.getElementById("driveResult");
+  result.textContent = "";
+  button.disabled = true;
+  let message = "driveDenied";
+  try {
+    const { token } = await chrome.identity.getAuthToken({ interactive: true });
+    if (!token) throw new Error();
+    message = "driveUnavailable";
+    const response = await fetch("https://www.googleapis.com/drive/v3/files/" + id + "?alt=media", {
+      headers: { Authorization: "Bearer " + token, Range: "bytes=0-63" },
+      redirect: "error", cache: "no-store", credentials: "omit", signal: AbortSignal.timeout(20000)
+    });
+    if (response.status === 401) await chrome.identity.removeCachedAuthToken({ token });
+    if (response.ok) {
+      const marker = "BRNV synthetic sync probe v1";
+      const reader = response.body.getReader();
+      const expected = new TextEncoder().encode(marker);
+      let offset = 0;
+      message = "driveMismatch";
+      try {
+        while (offset <= expected.length) {
+          const { value, done } = await reader.read();
+          if (done) {
+            if (offset === expected.length) message = "driveVerified";
+            break;
+          }
+          if (value.length > expected.length - offset || value.some((b, i) => b !== expected[offset + i])) break;
+          offset += value.length;
+        }
+      } finally { await reader.cancel(); }
+    }
+  } catch { /* Show only localized status. */ }
+  finally {
+    result.textContent = settingsText(message);
+    button.disabled = false;
+  }
+});
+
 function settingsText(key) {
   return BRNVI18n.t(settingsState.language, key);
 }
