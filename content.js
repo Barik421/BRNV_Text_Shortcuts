@@ -62,7 +62,7 @@
     }
 
     if (target instanceof HTMLInputElement) {
-      const supportedTypes = new Set(["text", "search", "email", "url", "tel", "password"]);
+      const supportedTypes = new Set(["text", "search", "email", "url", "tel"]);
       return supportedTypes.has(target.type);
     }
 
@@ -93,19 +93,6 @@
     return null;
   }
 
-  function shouldSkipLoop(target, replacementText) {
-    const tooSoon = Date.now() - runtimeState.lastReplacement.timestamp < 30;
-    return tooSoon && runtimeState.lastReplacement.target === target && runtimeState.lastReplacement.text === replacementText;
-  }
-
-  function markReplacement(target, replacementText) {
-    runtimeState.lastReplacement = {
-      timestamp: Date.now(),
-      target,
-      text: replacementText
-    };
-  }
-
   async function recordExpansion(shortcutId) {
     try {
       await chrome.runtime.sendMessage({ type: "brnv:record-expansion", shortcutId });
@@ -123,15 +110,11 @@
   }
 
   function dispatchTextInputEvents(target, text) {
-    target.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-
-    try {
-      target.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
-    } catch (_error) {
-      // Some pages/polyfills behave better with a plain Event only.
-    }
+    let event;
+    try { event = new InputEvent("input", { bubbles:true, composed:true, inputType:"insertReplacementText", data:text }); }
+    catch { event = new Event("input", { bubbles:true, composed:true }); }
+    target.dispatchEvent(event);
   }
-
   function replaceInInput(target, shortcut) {
     const caret = target.selectionStart;
     if (caret == null) {
@@ -143,15 +126,10 @@
     const replacementStart = caret - shortcut.trigger.length;
     const nextValue = `${before.slice(0, replacementStart)}${shortcut.content}${after}`;
 
-    if (shouldSkipLoop(target, shortcut.content)) {
-      return false;
-    }
-
-    setNativeInputValue(target, nextValue);
+setNativeInputValue(target, nextValue);
     const nextCaret = replacementStart + shortcut.content.length;
     target.setSelectionRange(nextCaret, nextCaret);
     dispatchTextInputEvents(target, shortcut.content);
-    markReplacement(target, shortcut.content);
     recordExpansion(shortcut.id);
     return true;
   }
@@ -212,11 +190,7 @@
       return false;
     }
 
-    if (shouldSkipLoop(target, shortcut.content)) {
-      return false;
-    }
-
-    replaceRange.deleteContents();
+replaceRange.deleteContents();
     const textNode = document.createTextNode(shortcut.content);
     replaceRange.insertNode(textNode);
 
@@ -227,7 +201,6 @@
     selection.addRange(caretRange);
 
     dispatchTextInputEvents(target, shortcut.content);
-    markReplacement(target, shortcut.content);
     recordExpansion(shortcut.id);
     return true;
   }
@@ -284,23 +257,12 @@
       }
     });
 
-    document.addEventListener("beforeinput", (event) => {
-      maybeExpand(event.target);
-    }, true);
-
-    document.addEventListener("input", (event) => {
-      maybeExpand(event.target);
-    }, true);
-
-    document.addEventListener("compositionend", (event) => {
-      maybeExpand(event.target);
-    }, true);
-
-    document.addEventListener("keyup", (event) => {
-      if (event.metaKey || event.ctrlKey || event.altKey) {
-        return;
-      }
-      maybeExpand(event.target);
+    let inserting = false;
+    document.addEventListener("input", event => {
+      if (inserting || event.isComposing) return;
+      inserting = true;
+      try { maybeExpand(event.target); }
+      finally { inserting = false; }
     }, true);
   }
 

@@ -78,20 +78,33 @@
           </label>
         </div>
 
-        <form id="driveProbeForm" class="setting-row">
-          <div>
-            <label for="driveFileId" data-i18n="driveFileLabel"></label>
-            <input id="driveFileId" required pattern="[A-Za-z0-9_\-]{1,200}" maxlength="200" autocomplete="off">
-            <p id="driveResult" role="status"></p>
+        <div class="setting-row">
+          <button type="button" class="secondary-button" id="librarySync" data-i18n="librarySync"></button>
+          <label><input id="libraryAuto" type="checkbox"> <span data-i18n="libraryAuto"></span></label>
+          <p id="libraryStatus" role="status"></p>
+        </div>
+        <section class="transfer">
+          <h2 data-i18n="transferTitle"></h2>
+          <p>BRNV Windows / Chrome · Text Blaze · TextExpander CSV · Raycast · Alfred · macOS XML</p>
+          <label><span data-i18n="folder"></span> <select id="transferFolder"></select></label>
+          <label><span data-i18n="exportFormat"></span>
+            <select id="transferFormat">
+              <option value="windows">BRNV Windows + Chrome (JSON)</option>
+              <option value="csv">CSV</option>
+              <option value="chrome">BRNV Chrome JSON (v1)</option>
+            </select>
+          </label>
+          <div class="actions-grid">
+            <button id="importButton" class="primary-button" type="button"></button>
+            <button id="exportButton" class="secondary-button" type="button"></button>
           </div>
-          <button type="submit" class="secondary-button" data-i18n="driveCheck"></button>
-        </form>
+        </section>
         <div class="actions-grid">
-          <button id="exportButton" class="primary-button" type="button"></button>
-          <button id="importButton" class="secondary-button" type="button"></button>
+
+
           <button id="resetStatsButton" class="danger-button" type="button"></button>
         </div>
-        <input id="importFileInput" type="file" accept="application/json" hidden>
+        <input id="importFileInput" type="file" accept=".json,.csv,.alfredsnippets,.plist" hidden>
       </section>
 
       <footer class="settings-footer">
@@ -115,5 +128,6 @@
     <script src="shared/data.js"></script>
     <script src="shared/i18n.js"></script>
     <script src="settings.js"></script>
+    <script type="module" src="library-settings.mjs"></script>
   </body>
 </html>

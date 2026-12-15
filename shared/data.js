@@ -81,7 +81,7 @@ const BRNVData = (() => {
   }
 
   async function ensureDefaults() {
-    const current = await storageGet("sync", SYNC_KEYS);
+    const current = await readLibrary();
     const next = {};
     let changed = false;
 
@@ -102,7 +102,7 @@ const BRNVData = (() => {
     }
 
     if (changed) {
-      await storageSet("sync", next);
+      await setSyncData(next);
     }
 
     const local = await storageGet("local", [LOCAL_STATS_KEY]);
@@ -120,7 +120,7 @@ const BRNVData = (() => {
 
   async function getSyncData() {
     await ensureDefaults();
-    const data = await storageGet("sync", SYNC_KEYS);
+    const data = await readLibrary();
     return {
       folders: data.folders || clone(defaults.folders),
       shortcuts: data.shortcuts || [],
@@ -134,14 +134,56 @@ const BRNVData = (() => {
     return data[LOCAL_STATS_KEY];
   }
 
+  // Large values use a manifest and gzip chunks in the same Chrome Sync write.
+  // Never treat partially replicated data as an empty library.
+  async function readLibrary() {
+    const raw = await storageGet("sync", null);
+    const data = {};
+    for (const key of [...SYNC_KEYS, "brnvDriveBaselineV1"]) {
+      const value = raw[key];
+      if (!value?.brnvGzip) { data[key] = value; continue; }
+      if (!Number.isInteger(value.count) || value.count < 1 || value.count > 16) throw new Error("importValidationFailed");
+      const parts = [];
+      for (let i = 0; i < value.count; i++) {
+        const part = raw[key + ".part." + i];
+        if (typeof part !== "string" || !part.startsWith(value.brnvGzip + ":")) throw new Error("importValidationFailed");
+        parts.push(part.slice(value.brnvGzip.length + 1));
+      }
+      const bytes = Uint8Array.from(atob(parts.join("")), c => c.charCodeAt(0));
+      const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+      data[key] = await new Response(stream).json();
+    }
+    return data;
+  }
+
   async function setSyncData(payload) {
-    await storageSet("sync", payload);
+    const updates = {};
+    const previous = await storageGet("sync", Object.keys(payload));
+    const obsolete = [];
+    for (const [key,value] of Object.entries(payload)) {
+      const bytes = new TextEncoder().encode(JSON.stringify(value));
+      let count = 0;
+      if (bytes.length < 8100) updates[key] = value;
+      else {
+        const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"));
+        const packed = new Uint8Array(await new Response(stream).arrayBuffer());
+        if (packed.length > 75000) throw new Error("importCapacity");
+        const token = crypto.randomUUID();
+        for (let i = 0; i < packed.length; i += 5700) {
+          const chunk = packed.subarray(i,i+5700);
+          updates[key + ".part." + count++] = token + ":" + btoa(String.fromCharCode(...chunk));
+        }
+        updates[key] = {brnvGzip:token,count};
+      }
+      const old = previous[key];
+      if (old?.brnvGzip) for (let i = count; i < Math.min(old.count,16); i++) obsolete.push(key + ".part." + i);
+    }
+    await storageSet("sync", updates);
+    if (obsolete.length) await storageRemove("sync",obsolete).catch(() => {});
   }
 
   async function setSettings(settings) {
-    const data = await getSyncData();
     await setSyncData({
-      ...data,
       settings: { ...defaults.settings, ...settings }
     });
   }
@@ -184,6 +226,7 @@ const BRNVData = (() => {
     }
 
     const nextFolder = {
+      ...data.folders.find(f => f.id === folder.id),
       id: folder.id || makeId("folder"),
       name,
       createdAt: folder.createdAt || Date.now()
@@ -211,6 +254,7 @@ const BRNVData = (() => {
   async function upsertShortcut(shortcut, caseSensitive) {
     const data = await getSyncData();
     const cleanShortcut = {
+      favorite: data.shortcuts.find(s => s.id === shortcut.id)?.favorite ?? false,
       id: shortcut.id || makeId("shortcut"),
       name: (shortcut.name || "").trim(),
       trigger: (shortcut.trigger || "").trim(),
@@ -329,55 +373,33 @@ const BRNVData = (() => {
     };
   }
 
-  async function importData(payload) {
-    if (!payload || typeof payload !== "object") {
-      throw new Error("Invalid payload.");
+  async function mergeImport({rows, folders}, destination) {
+    const data = await getSyncData();
+    const available = new Map(data.folders.map(f => [f.id,f]));
+    const mapped = new Map([[DEFAULT_FOLDER_ID, DEFAULT_FOLDER_ID]]);
+    if (destination && !available.has(destination)) throw new Error("importValidationFailed");
+    if (!destination) for (const f of folders) {
+      if (f.byName && !rows.some(r => r.folderId === f.id)) continue;
+      const matches = data.folders.filter(other => other.name === f.name && other.id !== DEFAULT_FOLDER_ID);
+      if (f.byName && matches.length > 1) throw new Error("importValidationFailed");
+      const sameId = available.get(f.id);
+      if (sameId && sameId.name !== f.name) throw new Error("importValidationFailed");
+      const old = f.byName ? matches[0] : sameId;
+      mapped.set(f.id,old?.id ?? f.id);
+      if (!old) available.set(f.id,{id:f.id,name:f.name,createdAt:Date.now(),pinned:!!f.pinned});
     }
-
-    const folders = Array.isArray(payload.folders) ? payload.folders : [];
-    const shortcuts = Array.isArray(payload.shortcuts) ? payload.shortcuts : [];
-    const settings = { ...defaults.settings, ...(payload.settings || {}) };
-
-    const mergedFolders = folders.length ? folders : clone(defaults.folders);
-    if (!mergedFolders.some((folder) => folder.id === DEFAULT_FOLDER_ID)) {
-      mergedFolders.unshift(clone(defaults.folders[0]));
+    const ids = new Set(data.shortcuts.map(s => s.id));
+    const stamp = nowIso();
+    for (const row of rows) {
+      const folderId = destination || mapped.get(row.folderId);
+      if (!folderId || ids.has(row.id) || !row.content.trim() || !row.name.trim() ||
+          /[\s\p{Cc}]/u.test(row.trigger) || row.trigger.length < 2 || row.trigger.length > 64 ||
+          !validateTrigger(row.trigger,data.shortcuts,null,data.settings.caseSensitive).ok)
+        throw new Error("importValidationFailed");
+      ids.add(row.id);
+      data.shortcuts.push({...row,folderId,createdAt:stamp,updatedAt:stamp});
     }
-
-    const seen = new Set();
-    shortcuts.forEach((shortcut) => {
-      const name = String(shortcut.name || "").trim();
-      const trigger = String(shortcut.trigger || "").trim();
-      const content = String(shortcut.content || "").trim();
-
-      if (!name || !trigger || !content) {
-        throw new Error("Shortcut is missing required fields.");
-      }
-      const key = normalizeTrigger(trigger, settings.caseSensitive);
-      if (seen.has(key)) {
-        throw new Error("Duplicate triggers found in import.");
-      }
-      seen.add(key);
-    });
-
-    const collectionValidation = validateShortcutCollection(shortcuts, settings.caseSensitive);
-    if (!collectionValidation.ok) {
-      throw new Error("Trigger validation failed.");
-    }
-
-    await setSyncData({
-      folders: mergedFolders,
-      shortcuts: shortcuts.map((shortcut) => ({
-        id: shortcut.id || makeId("shortcut"),
-        name: String(shortcut.name).trim(),
-        trigger: String(shortcut.trigger).trim(),
-        folderId: mergedFolders.some((folder) => folder.id === shortcut.folderId) ? shortcut.folderId : DEFAULT_FOLDER_ID,
-        content: String(shortcut.content),
-        enabled: shortcut.enabled !== false,
-        createdAt: shortcut.createdAt || nowIso(),
-        updatedAt: nowIso()
-      })),
-      settings
-    });
+    await setSyncData({folders:[...available.values()],shortcuts:data.shortcuts});
   }
 
   async function resetStats() {
@@ -385,6 +407,7 @@ const BRNVData = (() => {
     await ensureDefaults();
   }
 
+  const locked = fn => (...args) => navigator.locks.request("brnv-library-edit",() => fn(...args));
   return {
     DEFAULT_FOLDER_ID,
     escapeHtml,
@@ -393,17 +416,19 @@ const BRNVData = (() => {
     getLocalStats,
     getSyncData,
     getUsageForPeriod,
-    importData,
+    mergeImport: locked(mergeImport),
+    readLibrary, setSyncData,
     makeDuplicateShortcut,
     recordUsage,
     resetStats,
-    setSettings,
-    upsertFolder,
-    upsertShortcut,
-    deleteFolder,
-    deleteShortcut,
-    disableAllShortcuts,
+    setSettings: locked(setSettings),
+    upsertFolder: locked(upsertFolder),
+    upsertShortcut: locked(upsertShortcut),
+    deleteFolder: locked(deleteFolder),
+    deleteShortcut: locked(deleteShortcut),
+    disableAllShortcuts: locked(disableAllShortcuts),
     validateShortcutCollection,
     validateTrigger
   };
 })();
+globalThis.BRNVData = BRNVData;

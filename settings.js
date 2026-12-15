@@ -3,50 +3,6 @@ const settingsState = {
   language: "en"
 };
 
-document.getElementById("driveProbeForm").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const button = event.currentTarget.querySelector("button");
-  if (window.top !== window || button.disabled) return;
-  const id = document.getElementById("driveFileId").value.trim();
-  if (!/^[\w-]{1,200}$/.test(id)) return;
-  const result = document.getElementById("driveResult");
-  result.textContent = "";
-  button.disabled = true;
-  let message = "driveDenied";
-  try {
-    const { token } = await chrome.identity.getAuthToken({ interactive: true });
-    if (!token) throw new Error();
-    message = "driveUnavailable";
-    const response = await fetch("https://www.googleapis.com/drive/v3/files/" + id + "?alt=media", {
-      headers: { Authorization: "Bearer " + token, Range: "bytes=0-63" },
-      redirect: "error", cache: "no-store", credentials: "omit", signal: AbortSignal.timeout(20000)
-    });
-    if (response.status === 401) await chrome.identity.removeCachedAuthToken({ token });
-    if (response.ok) {
-      const marker = "BRNV synthetic sync probe v1";
-      const reader = response.body.getReader();
-      const expected = new TextEncoder().encode(marker);
-      let offset = 0;
-      message = "driveMismatch";
-      try {
-        while (offset <= expected.length) {
-          const { value, done } = await reader.read();
-          if (done) {
-            if (offset === expected.length) message = "driveVerified";
-            break;
-          }
-          if (value.length > expected.length - offset || value.some((b, i) => b !== expected[offset + i])) break;
-          offset += value.length;
-        }
-      } finally { await reader.cancel(); }
-    }
-  } catch { /* Show only localized status. */ }
-  finally {
-    result.textContent = settingsText(message);
-    button.disabled = false;
-  }
-});
-
 function settingsText(key) {
   return BRNVI18n.t(settingsState.language, key);
 }
@@ -221,6 +177,11 @@ async function loadSettings() {
   settingsState.language = syncData.settings.language;
 
   renderSettingsTexts();
+  const folderSelect = document.getElementById("transferFolder");
+  const previous = folderSelect.value;
+  folderSelect.replaceChildren(new Option(settingsText("transferAll"),""),
+    ...syncData.folders.map(f => new Option(f.name,f.id)));
+  if (syncData.folders.some(f => f.id === previous)) folderSelect.value = previous;
   document.getElementById("languageSelect").value = settingsState.settings.language;
   document.getElementById("darkThemeToggle").checked = !!settingsState.settings.darkTheme;
   document.getElementById("caseSensitiveToggle").checked = settingsState.settings.caseSensitive;
@@ -252,6 +213,7 @@ async function updateSetting(key, value) {
   if (key === "language") {
     settingsState.language = value;
     renderSettingsTexts();
+    document.getElementById("transferFolder").options[0].text = settingsText("transferAll");
     document.getElementById("syncInfoText").textContent = settingsText("syncInfoCopy");
   }
 
@@ -261,42 +223,112 @@ async function updateSetting(key, value) {
 }
 
 async function exportData() {
-  const payload = await BRNVData.exportData();
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
+  const {desktopArchive, desktopCsv} = await import("./shared/exchange.mjs");
+  const data = await BRNVData.exportData();
+  const folder = document.getElementById("transferFolder").value;
+  if (folder) {
+    data.folders = data.folders.filter(f => f.id === folder);
+    data.shortcuts = data.shortcuts.filter(s => s.folderId === folder);
+  }
+  const format = document.getElementById("transferFormat").value;
+  const csv = format === "csv";
+  const archive = format === "chrome" ? data : desktopArchive(data);
+  const text = csv ? "\uFEFF" + desktopCsv(archive) : JSON.stringify(archive,null,2);
+  const url = URL.createObjectURL(new Blob([text],{type:csv ? "text/csv;charset=utf-8" : "application/json"}));
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = "brnv-text-shortcuts-export.json";
+  anchor.download = "brnv-shortcuts." + (csv ? "csv" : "json");
   anchor.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url),1000);
 }
 
 async function importData(file) {
-  const text = await file.text();
-  let payload;
-
   try {
-    payload = JSON.parse(text);
-  } catch (_error) {
-    await openSettingsInfoModal({
-      title: settingsText("importShortcuts"),
-      message: settingsText("importInvalidJson")
+    const {readImport} = await import("./shared/exchange.mjs");
+    const preview = await readImport(file);
+    const current = await BRNVData.getSyncData();
+    const destination = document.getElementById("transferFolder").value;
+    const dialog = document.createElement("dialog");
+    dialog.className = "transfer-review";
+    const add = (tag,text,parent = dialog) => {
+      const node = document.createElement(tag);
+      node.textContent = text;
+      parent.append(node);
+      return node;
+    };
+    add("h2",settingsText("reviewTitle"));
+    add("p",settingsText("reviewHelp"));
+    if (preview.formatting || preview.templates) add("p",settingsText("plainWarning"));
+    const status = add("p","");
+    status.setAttribute("role","status");
+    const list = add("div","");
+    list.className = "review-list";
+    const ids = new Set(current.shortcuts.map(x => x.id));
+    const accepted = [...current.shortcuts];
+    const fields = preview.rows.map(row => {
+      const panel = add("div","",list);
+      const label = add("label","",panel);
+      const box = add("input","",label);
+      box.type = "checkbox";
+      const folder = current.folders.find(f => f.id === destination) || preview.folders.find(f => f.id === row.folderId);
+      add("strong",row.name || row.trigger || "—",label);
+      if (folder) add("small",folder.name,label);
+      const title = add("input","",panel);
+      title.value = row.name;
+      title.setAttribute("aria-label",settingsText("name"));
+      const trigger = add("input","",panel);
+      trigger.value = row.trigger;
+      trigger.setAttribute("aria-label",settingsText("transferTrigger"));
+      const content = add("textarea","",panel);
+      content.value = row.content;
+      content.setAttribute("aria-label",settingsText("textContent"));
+      box.checked = !ids.has(row.id) && row.content.trim() && row.trigger.length >= 2 &&
+        row.trigger.length <= 64 && !/[\s\p{Cc}]/u.test(row.trigger) &&
+        BRNVData.validateTrigger(row.trigger,accepted,null,current.settings.caseSensitive).ok;
+      if (box.checked) { accepted.push(row); ids.add(row.id); }
+      return {box,title,trigger,content,row};
     });
-    return;
-  }
-
-  try {
-    await BRNVData.importData(payload);
-    await loadSettings();
-    await openSettingsInfoModal({
-      title: settingsText("importShortcuts"),
-      message: settingsText("importSuccess")
-    });
-  } catch (error) {
-    await openSettingsInfoModal({
-      title: settingsText("importShortcuts"),
-      message: error.message || settingsText("importValidationFailed")
-    });
+    if (!fields.length) {
+      for (const folder of preview.folders) add("p",folder.name,list);
+    }
+    const actions = add("div","");
+    actions.className = "actions-grid";
+    const cancel = add("button",settingsText("cancel"),actions);
+    cancel.className = "secondary-button";
+    const save = add("button",settingsText("importShortcuts"),actions);
+    save.className = "primary-button";
+    function update() {
+      const count = fields.filter(f => f.box.checked).length;
+      status.textContent = settingsText("transferSelected") + " " + count + " / " + fields.length;
+      save.disabled = !count && (fields.length > 0 || !!destination);
+    }
+    dialog.onchange = update;
+    update();
+    cancel.onclick = () => dialog.close();
+    dialog.onclose = () => dialog.remove();
+    save.onclick = async () => {
+      const rows = fields.filter(f => f.box.checked).map(({row,title,trigger,content}) => ({
+        ...row,name:title.value.trim() || trigger.value,trigger:trigger.value,
+        content:content.value === row.content.replace(/\r\n?/g,"\n") ? row.content : content.value
+      }));
+      save.disabled = cancel.disabled = true;
+      dialog.oncancel = event => event.preventDefault();
+      try {
+        await BRNVData.mergeImport({rows,folders:preview.folders},destination);
+      } catch (error) {
+        status.textContent = settingsText(/quota|capacity/i.test(error.message) ? "importCapacity" : "transferConflict");
+        save.disabled = cancel.disabled = false;
+        dialog.oncancel = null;
+        return;
+      }
+      dialog.close();
+      await loadSettings();
+      await openSettingsInfoModal({title:settingsText("importShortcuts"),message:settingsText("importSuccess")});
+    };
+    document.body.append(dialog);
+    dialog.showModal();
+  } catch {
+    await openSettingsInfoModal({title:settingsText("importShortcuts"),message:settingsText("importValidationFailed")});
   }
 }
 

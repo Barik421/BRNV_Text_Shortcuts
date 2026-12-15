@@ -9,13 +9,14 @@
     "scopes": ["https://www.googleapis.com/auth/drive.file"]
   },
   "permissions": [
-    "storage", "identity"
+    "storage", "identity", "alarms"
   ],
   "host_permissions": [
     "<all_urls>"
   ],
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "background.js",
+    "type": "module"
   },
   "icons": {
     "16": "icons/icon16.png",
